@@ -28,7 +28,7 @@ window.MAR = {
      Para testar sem planilha: deixe endpoint vazio e coloque nomes em demoNomes,
      ex.: demoNomes: ["Maria Teste"]. Nesse modo nada é enviado; tudo fica só no navegador. */
   registro: {
-    endpoint: "",
+    endpoint: "https://script.google.com/macros/s/AKfycbxJG-BvA1k5B-tSleLU5os5cRKd83RILa1xxVjl9iltA7oGnsY5gSg1-nb7WzAFMBrB/exec",
     pedirLocalizacao: true,
     demoNomes: []
   },
