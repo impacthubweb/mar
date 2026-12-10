@@ -12,7 +12,7 @@
 <meta name="theme-color" content="#faf6ef">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Mulheres em Rede">
-<!-- prévia ao compartilhar (WhatsApp, Facebook etc.). Depois de publicar, troque ENDERECO-DO-SITE pelo endereço real -->
+<!-- prévia ao compartilhar (WhatsApp, Facebook etc.) -->
 <meta property="og:type" content="website">
 <meta property="og:locale" content="pt_BR">
 <meta property="og:title" content="Mulheres da Amazônia em Rede · Trilhas formativas">
@@ -334,14 +334,21 @@ const salvarSessao = () => { guarda.set('mar-part', PART); guarda.set('mar-feita
 const prog = m => { const t = D.modulos[m].aulas.length; let f = 0; D.modulos[m].aulas.forEach((_, a) => { if (FEITAS.has(chave(m, a))) f++; }); return {t, f, p: t ? Math.round(f / t * 100) : 0}; };
 
 /* ---------- dados de comprovação ---------- */
+/* data e hora sempre no horário de Brasília, no formato 10/12/2026 10:55:28 */
+const fmtBR = new Intl.DateTimeFormat('pt-BR', {timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
+const hBR = d => { try { return fmtBR.format(d ? new Date(d) : new Date()).replace(',', ''); } catch (e) { return new Date(d || Date.now()).toISOString(); } };
+const T0_SITE = performance.now();
+let T0_PAGINA = performance.now();
 function dispositivo() {
   const n = navigator, c = n.connection || {};
   return {
-    sessao: SESSAO, dataHoraLocal: new Date().toString(), dataHoraISO: new Date().toISOString(),
-    fuso: (Intl.DateTimeFormat().resolvedOptions().timeZone || ''), userAgent: n.userAgent,
+    sessao: SESSAO, dataHora: hBR(), dataHoraISO: new Date().toISOString(),
+    fusoAparelho: (Intl.DateTimeFormat().resolvedOptions().timeZone || ''), userAgent: n.userAgent,
     plataforma: (n.userAgentData && n.userAgentData.platform) || n.platform || '', idioma: n.language || '',
     tela: `${screen.width}x${screen.height}`, janela: `${innerWidth}x${innerHeight}`, toque: ('ontouchstart' in window) ? 'sim' : 'não',
-    conexao: c.effectiveType || '', pagina: location.href,
+    tipoConexao: ({wifi: 'wifi', cellular: 'dados móveis', ethernet: 'cabo', none: 'sem conexão', bluetooth: 'bluetooth'})[c.type] || 'não informado pelo navegador',
+    velocidadeConexao: ({'4g': 'rápida', '3g': 'média', '2g': 'lenta', 'slow-2g': 'muito lenta'})[c.effectiveType] || 'não informada pelo navegador',
+    velocidadeEstimadaMbps: c.downlink != null ? c.downlink : '', latenciaMs: c.rtt != null ? c.rtt : '', pagina: location.href,
     localizacao: LOCAL ? LOCAL.estado : 'não solicitada', latitude: LOCAL && LOCAL.lat || '', longitude: LOCAL && LOCAL.lon || '', precisaoMetros: LOCAL && LOCAL.precisao || ''
   };
 }
@@ -368,20 +375,33 @@ const API = {
       const parc = {}; demoLer().forEach(ev => { if (ev.tipo === 'visualizacao' && ev.participanteId === p.id) parc[ev.chave] = (parc[ev.chave] ? parc[ev.chave] + ', ' : '') + (ev.trechosAssistidos || ''); });
       return {ok: true, id: p.id, nome: p.nome, feitas: Object.entries(feitas).map(([chave, quando]) => ({chave, quando})), parciais: Object.entries(parc).map(([chave, trechos]) => ({chave, trechos}))};
     }
-    const r = await fetch(CFG.endpoint, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify({acao: 'verificar', nome})});
+    const r = await fetch(CFG.endpoint, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify({acao: 'verificar', nome}), credentials: 'omit'});
     return r.json();
   },
   async registrar(ev, sair) {
     const corpo = Object.assign({acao: 'registrar'}, dispositivo(), ev);
     if (DEMO) { const l = demoLer(), i = corpo.visualizacaoId ? l.findIndex(x => x.visualizacaoId === corpo.visualizacaoId) : -1; if (i >= 0) l[i] = Object.assign({}, l[i], corpo, {primeiroRegistro: l[i].primeiroRegistro}); else l.push(Object.assign({primeiroRegistro: corpo.dataHoraISO}, corpo)); demoGravar(l); return {ok: true}; }
-    if (sair && navigator.sendBeacon) { navigator.sendBeacon(CFG.endpoint, new Blob([JSON.stringify(corpo)], {type: 'text/plain'})); return {ok: true}; }
-    const r = await fetch(CFG.endpoint, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify(corpo), keepalive: true});
+    const envio = fetch(CFG.endpoint, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify(corpo), keepalive: true, credentials: 'omit', mode: 'cors'});
+    if (sair) { envio.catch(() => {}); return {ok: true}; }
+    const r = await envio;
     return r.json();
   }
 };
 let MEMREG = [];
 function demoLer() { try { const v = localStorage.getItem('mar-demo-reg'); if (v) return JSON.parse(v); } catch (e) {} return MEMREG.slice(); }
 function demoGravar(l) { MEMREG = l; try { localStorage.setItem('mar-demo-reg', JSON.stringify(l)); } catch (e) {} }
+
+/* ---------- linha de entrada: atualizada quando a participante sai ---------- */
+let ENTRADA = null;
+function dadosEntrada(status, motivo) {
+  return {tipo: 'entrada', status, visualizacaoId: ENTRADA.id, participanteId: PART.id, participanteNome: PART.nome, nomeDigitado: ENTRADA.nomeDigitado,
+    inicioVideo: '', ultimaAtualizacao: hBR(), saidaEm: motivo ? hBR() : '', motivoSaida: motivo || '',
+    tempoNoSiteSeg: Math.round((performance.now() - ENTRADA.t0) / 1000)};
+}
+function saidaSite(motivo, final) {
+  if (!ENTRADA || !PART) return;
+  API.registrar(dadosEntrada(final ? 'saiu' : 'em segundo plano', final ? motivo : ''), true).catch(() => {});
+}
 
 /* ---------- aviso rápido ---------- */
 let tToast = 0;
@@ -499,7 +519,8 @@ async function entrar() {
   if (r && r.ok) {
     PART = {id: r.id, nome: r.nome}; FEITAS = new Map((r.feitas || []).map(f => [f.chave, f.quando])); PARC = new Map((r.parciais || []).map(x => [x.chave, lerTrechos(x.trechos)])); salvarSessao();
     pedirLocal();
-    API.registrar({tipo: 'entrada', participanteId: PART.id, participanteNome: PART.nome, nomeDigitado: nome}).catch(() => {});
+    ENTRADA = {id: 'entrada-' + SESSAO + '-' + Date.now().toString(36), t0: performance.now(), nomeDigitado: nome, inicio: hBR()};
+    API.registrar(dadosEntrada('na plataforma')).catch(() => {});
     aviso(`Olá, ${PART.nome.split(' ')[0]}! Boa aula.`);
     render();
     return;
@@ -571,9 +592,9 @@ function modulo(mi, ai) {
 let R = null, timer = 0, ytPlayer = null, ytPronto = null;
 const mmss = s => { s = Math.max(0, Math.round(s)); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
 function novoRastreio(mi, ai, videoId) {
-  return {id: SESSAO + '-' + chave(mi, ai) + '-' + Date.now().toString(36), mi, ai, videoId, inicio: new Date().toISOString(),
+  return {id: SESSAO + '-' + chave(mi, ai) + '-' + Date.now().toString(36), mi, ai, videoId, inicio: hBR(),
     seg: new Set(), acum: new Set(PARC.get(chave(mi, ai)) || []), dur: 0, maxT: 0, pausas: 0, saltos: 0, velMax: 1, ult: null, fim: false, iniciado: false,
-    concluido: FEITAS.has(chave(mi, ai)), jaConcluida: FEITAS.has(chave(mi, ai)), log: [], t0: performance.now()};
+    concluido: FEITAS.has(chave(mi, ai)), jaConcluida: FEITAS.has(chave(mi, ai)), log: [], t0: performance.now(), tPlay: 0, tick: 0, ultEnvio: 0, saiu: false};
 }
 function anota(txt) { if (R && R.log.length < 80) R.log.push(txt); }
 function trechos(conj) {
@@ -582,19 +603,27 @@ function trechos(conj) {
   if (a !== null) out.push([a, b]);
   return out.map(([x, y]) => `${mmss(x)}–${mmss(y + 1)}`).join(', ');
 }
-function resumo(status) {
+/* situação desta abertura do vídeo, em palavras */
+function statusAtual(saindo) {
+  if (R.jaConcluida) return 'revisão (aula já concluída antes)';
+  if (R.concluido) return 'concluída';
+  if (R.avisouPulo) return 'incompleta (pulou trechos)';
+  return saindo ? 'parcial (saiu antes do fim)' : 'em andamento';
+}
+function resumo(status, motivoSaida) {
   const m = D.modulos[R.mi], a = m.aulas[R.ai], dur = Math.round(R.dur), vistos = Math.min(R.seg.size, dur || R.seg.size);
   return {tipo: 'visualizacao', status, visualizacaoId: R.id, revisao: R.jaConcluida ? 'sim' : 'não',
     participanteId: PART.id, participanteNome: PART.nome, modulo: R.mi + 1, moduloTitulo: m.titulo, aula: R.ai + 1, aulaTitulo: a.titulo,
-    chave: chave(R.mi, R.ai), videoId: R.videoId || 'demonstração', inicioVideo: R.inicio, ultimaAtualizacao: new Date().toISOString(),
+    chave: chave(R.mi, R.ai), videoId: R.videoId || 'demonstração', inicioVideo: R.inicio, ultimaAtualizacao: hBR(), saidaEm: motivoSaida ? hBR() : '', motivoSaida: motivoSaida || '',
     duracaoVideoSeg: dur, segundosAssistidos: vistos, percentualAssistido: dur ? Math.min(100, Math.round(vistos / dur * 100)) : 0,
     segundosNaoAssistidos: dur ? Math.max(0, dur - vistos) : '', trechosAssistidos: trechos(),
     percentualSomandoAberturas: dur ? Math.min(100, Math.round(R.acum.size / dur * 100)) : 0, trechosSomandoAberturas: trechos(R.acum),
     concluidaSomandoAberturas: status === 'concluída' && dur && vistos / dur < 0.9 ? 'sim' : 'não',
     chegouAoFim: (R.fim || (R.dur && R.maxT >= R.dur - 1)) ? 'sim' : 'não', pausas: R.pausas, saltos: R.saltos, velocidadeMaxima: R.velMax,
-    linhaDoTempo: R.log.join(' · '), tempoNaPaginaSeg: Math.round((performance.now() - R.t0) / 1000)};
+    linhaDoTempo: R.log.join(' · '), tempoNaPaginaSeg: Math.round((performance.now() - T0_PAGINA) / 1000),
+    tempoComVideoAbertoSeg: Math.round((performance.now() - R.t0) / 1000), tempoReproduzindoSeg: Math.round(R.tPlay / 1000)};
 }
-function enviar(status, sair) { if (R && PART) return API.registrar(resumo(status), sair); return Promise.resolve(); }
+function enviar(status, sair, motivo) { if (R && PART) { R.ultEnvio = performance.now(); return API.registrar(resumo(status, motivo), sair); } return Promise.resolve(); }
 function atualizaStatus() {
   if (!R || R.concluido) return;
   const pct = R.dur ? Math.min(100, Math.round(R.acum.size / R.dur * 100)) : 0;
@@ -606,6 +635,7 @@ function atualizaStatus() {
 }
 /* recebe a posição atual do vídeo a cada 250 ms */
 function marcaTempo(t) {
+  const agora = performance.now(); if (R.tick && agora - R.tick < 1500) R.tPlay += agora - R.tick; R.tick = agora;
   if (R.ult != null) {
     const d = t - R.ult;
     if (d > 0 && d <= 3) { for (let s = Math.floor(R.ult); s <= Math.floor(t); s++) { R.seg.add(s); R.acum.add(s); } }
@@ -614,10 +644,11 @@ function marcaTempo(t) {
   if (R.dur) for (const c of [R.seg, R.acum]) for (const s of [...c]) if (s >= Math.ceil(R.dur)) c.delete(s);
   PARC.set(chave(R.mi, R.ai), R.acum);
   R.ult = t; R.maxT = Math.max(R.maxT, t);
-  if (!R.iniciado) { R.iniciado = true; anota(`play em ${mmss(t)}`); enviar('em andamento').catch(() => {}); }
+  if (!R.iniciado) { R.iniciado = true; anota(`play em ${mmss(t)}`); enviar(statusAtual()).catch(() => {}); }
+  else if (agora - R.ultEnvio > 30000) enviar(statusAtual()).catch(() => {}); // atualização a cada 30 s de vídeo
   atualizaStatus(); verificaFim();
 }
-function aoPausar(t) { if (!R) return; R.pausas++; anota(`pausa em ${mmss(t)}`); enviar('em andamento').catch(() => {}); }
+function aoPausar(t) { if (!R) return; R.tick = 0; R.pausas++; anota(`pausa em ${mmss(t)}`); enviar(statusAtual()).catch(() => {}); }
 function aoContinuar(t) { if (R && R.iniciado) anota(`continuou em ${mmss(t)}`); }
 function aoVelocidade(v) { if (!R) return; R.velMax = Math.max(R.velMax, v); anota(`velocidade ${v}x`); }
 function verificaFim() {
@@ -626,14 +657,14 @@ function verificaFim() {
   if (!(R.acum.size / R.dur >= 0.9 && (R.fim || R.maxT >= R.dur - 1 || R.acum.has(ultimo)))) {
     if (R.fim && !R.avisouPulo) {
       R.avisouPulo = true; R.ultParcial = R.seg.size; anota(`chegou ao fim em ${mmss(R.dur)} sem assistir tudo`);
-      enviar('incompleta (pulou trechos)').catch(() => {});
+      enviar(statusAtual()).catch(() => {});
       const t = document.getElementById('st-txt');
       if (t) t.textContent = `O vídeo chegou ao fim, mas partes foram puladas (${Math.round(R.acum.size / R.dur * 100)}% assistido). Volte o vídeo e assista os trechos que faltam para a aula ficar registrada.`;
     }
     return;
   }
   R.concluido = true; anota(`fim do vídeo em ${mmss(R.dur)}`);
-  const ev = resumo('concluída'), k = ev.chave, agora = new Date().toISOString();
+  const ev = resumo(statusAtual()), k = ev.chave, agora = new Date().toISOString();
   API.registrar(ev).then(() => {
     FEITAS.set(k, agora); PARC.delete(k); salvarSessao();
     const s = document.getElementById('status');
@@ -646,11 +677,18 @@ function verificaFim() {
     if (box && !document.querySelector('.completo')) { document.querySelector('.ola').insertAdjacentHTML('afterend', box); aviso(`Parabéns! Você concluiu toda a ${m.titulo}.`); }
   }).catch(() => { if (R) { R.concluido = false; R.espera = Date.now() + 15000; } aviso('Não conseguimos registrar agora. Confira a internet; vamos tentar de novo.'); });
 }
-function parcialAoSair() {
-  if (!R || !PART || !R.iniciado || R.concluido || !R.seg.size || R.seg.size === R.ultParcial) return;
-  R.ultParcial = R.seg.size; anota(`saiu em ${mmss(R.ult || 0)}`); enviar('parcial (saiu antes do fim)', true).catch(() => {});
+/* saída: grava na mesma linha quando e como a participante deixou o vídeo */
+function sairVideo(motivo) {
+  if (!R || !PART || !R.iniciado || R.saiu) return;
+  R.saiu = true; anota(`saiu em ${mmss(R.ult || 0)}`); enviar(statusAtual(true), true, motivo).catch(() => {});
 }
-function pararRastreio() { parcialAoSair(); salvarSessao(); clearInterval(timer); timer = 0; if (ytPlayer && ytPlayer.destroy) { try { ytPlayer.destroy(); } catch (e) {} } ytPlayer = null; R = null; }
+/* tela apagada ou app em segundo plano: atualiza sem marcar saída */
+function segundoPlano() {
+  if (!R || !PART || !R.iniciado || R.saiu || R.seg.size === R.ultParcial) return;
+  R.ultParcial = R.seg.size; enviar(statusAtual(), true).catch(() => {});
+}
+function parcialAoSair() { sairVideo('saiu da plataforma'); }
+function pararRastreio(motivo) { sairVideo(motivo || 'mudou de página na plataforma'); salvarSessao(); clearInterval(timer); timer = 0; if (ytPlayer && ytPlayer.destroy) { try { ytPlayer.destroy(); } catch (e) {} } ytPlayer = null; R = null; }
 
 function carregaYT() {
   if (ytPronto) return ytPronto;
@@ -665,7 +703,7 @@ function carregaYT() {
 }
 async function tocar(capa, mi, ai) {
   const id = capa.dataset.id, box = capa.parentElement;
-  pararRastreio(); R = novoRastreio(mi, ai, id);
+  pararRastreio('abriu o vídeo de novo'); R = novoRastreio(mi, ai, id);
   box.innerHTML = '<div id="yt"></div><div class="embreve" id="yt-espera"><span>Carregando o vídeo…</span></div>';
   try { if (!(window.YT && window.YT.Player)) await carregaYT(); } catch (e) {
     box.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0" title="Vídeo da aula" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>`;
@@ -700,7 +738,7 @@ async function tocar(capa, mi, ai) {
 /* vídeo de demonstração: 1 minuto, acelerado 4x, com pausa, avanço e velocidade, para testar o registro */
 const ACEL = 4;
 function simular(bt, mi, ai) {
-  pararRastreio(); R = novoRastreio(mi, ai, ''); R.dur = 60;
+  pararRastreio('abriu o vídeo de novo'); R = novoRastreio(mi, ai, ''); R.dur = 60;
   const box = bt.closest('.player');
   box.innerHTML = `<div class="sim">
     <div class="sim-tela"><b>Vídeo de demonstração</b><span id="sim-t">00:00 / 01:00</span><small>1 minuto, acelerado ${ACEL}x para o teste</small></div>
@@ -822,7 +860,7 @@ function instagram() {
 /* ---------- rotas ---------- */
 let rotaAtual = null;
 function render() {
-  pararRastreio();
+  pararRastreio(); T0_PAGINA = performance.now();
   const h = (location.hash || '#inicio').slice(1);
   let m;
   if ((m = h.match(/^modulo-(\d+)$/))) { app.innerHTML = modulo(+m[1] - 1, null); rotaAtual = [+m[1] - 1, null]; }
@@ -844,7 +882,7 @@ app.addEventListener('click', e => {
   if (e.target.closest('#entrar')) { entrar(); return; }
   if (e.target.closest('[data-instalar]') && pedidoInstalar) { pedidoInstalar.prompt(); pedidoInstalar.userChoice.then(() => { pedidoInstalar = null; const c = document.getElementById('app-convite'); if (c) c.remove(); }); return; }
   if (e.target.closest('[data-de-novo]')) { document.getElementById('resp').innerHTML = ''; document.getElementById('entrar').hidden = false; const n = document.getElementById('nome'); n.readOnly = false; n.removeAttribute('aria-readonly'); n.value = ''; n.focus(); return; }
-  if (e.target.closest('[data-sair]')) { parcialAoSair(); PART = null; FEITAS = new Map(); PARC = new Map(); salvarSessao(); aviso('Você saiu. Para entrar de novo, digite seu nome.'); location.hash = '#inicio'; render(); return; }
+  if (e.target.closest('[data-sair]')) { sairVideo('saiu pelo botão Trocar nome'); saidaSite('saiu pelo botão Trocar nome', true); ENTRADA = null; PART = null; FEITAS = new Map(); PARC = new Map(); salvarSessao(); aviso('Você saiu. Para entrar de novo, digite seu nome.'); location.hash = '#inicio'; render(); return; }
   const z = e.target.closest('[data-zoom]');
   if (z) { const lb = document.getElementById('lb'); lb.querySelector('img').src = z.dataset.zoom; lb.classList.add('on'); lb.querySelector('button').focus(); }
 });
@@ -853,9 +891,9 @@ const fechar = () => lb.classList.remove('on');
 lb.addEventListener('click', e => { if (e.target === lb || e.target.tagName === 'BUTTON') fechar(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') fechar(); });
 window.addEventListener('hashchange', render);
-window.addEventListener('pagehide', parcialAoSair);
+window.addEventListener('pagehide', () => { sairVideo('fechou ou saiu da plataforma'); saidaSite('fechou ou saiu da plataforma', true); });
 if ('serviceWorker' in navigator && location.protocol === 'https:') { try { navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {} }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') parcialAoSair(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { segundoPlano(); saidaSite('', false); } });
 render();
 }
 </script>
